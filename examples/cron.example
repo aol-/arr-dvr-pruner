@@ -1,0 +1,2 @@
+# Run hourly at :15 to enforce a rolling 14-day retention window across Sonarr & Plex DVR
+15 * * * * /usr/bin/python3 /opt/arr-dvr-pruner/arr_dvr_pruner.py --days 14 --show "The Young and the Restless" --show "The Bold and the Beautiful" --sonarr-config-xml /path/to/sonarr/config.xml --plex-preferences-xml "/path/to/Plex Media Server/Preferences.xml" --path-map /Media/=/mnt/media/ >> /var/log/arr-dvr-pruner.log 2>&1
