@@ -228,7 +228,7 @@ def read_plex_token_from_xml(xml_path: Path) -> str:
 class SonarrClient:
     """Minimal HTTP JSON client for Sonarr v3 API."""
 
-    def __init__(self, base_url: str, api_key: str, timeout: int = 30) -> None:
+    def __init__(self, base_url: str, api_key: str, timeout: int = 120) -> None:
         base = base_url.rstrip("/")
         if not base.endswith("/api/v3"):
             base = f"{base}/api/v3"
@@ -264,7 +264,7 @@ class SonarrClient:
 class PlexClient:
     """Minimal HTTP JSON client for Plex Media Server."""
 
-    def __init__(self, base_url: str, token: str, timeout: int = 30) -> None:
+    def __init__(self, base_url: str, token: str, timeout: int = 60) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
@@ -571,11 +571,11 @@ def prune_show(
                 report.sonarr_files_deleted += len(delete_ef_ids)
                 report.sonarr_bytes_freed += delete_ef_bytes
             else:
-                for i in range(0, len(delete_ef_ids), 100):
-                    chunk = delete_ef_ids[i : i + 100]
+                for i in range(0, len(delete_ef_ids), 25):
+                    chunk = delete_ef_ids[i : i + 25]
                     try:
                         sonarr.delete("/episodefile/bulk", {"episodeFileIds": chunk})
-                    except urllib.error.HTTPError:
+                    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
                         for ef_id in chunk:
                             try:
                                 sonarr.delete(f"/episodefile/{ef_id}")
