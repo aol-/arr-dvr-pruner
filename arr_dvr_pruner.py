@@ -523,7 +523,7 @@ def prune_show(
                 )
 
         # 2d. Delete expired Sonarr episode files (< cutoff)
-        delete_ef_ids: list[int] = []
+        delete_ef_items: list[tuple[int, Path | None, int]] = []
         delete_ef_bytes = 0
         for ef in epfiles:
             ef_id = int(ef["id"])
@@ -541,10 +541,11 @@ def prune_show(
                 )
 
             if eff_date is not None and eff_date < cutoff:
-                delete_ef_ids.append(ef_id)
+                ef_host_p = (host_dir / rel_path) if (host_dir is not None and rel_path) else None
+                delete_ef_items.append((ef_id, ef_host_p, size))
                 delete_ef_bytes += size
-                if dry_run and host_dir is not None and rel_path:
-                    already_deleted_paths.add((host_dir / rel_path).resolve(strict=False))
+                if ef_host_p is not None:
+                    already_deleted_paths.add(ef_host_p.resolve(strict=False))
             else:
                 report.sonarr_files_kept += 1
                 if host_dir is not None and rel_path:
@@ -562,15 +563,47 @@ def prune_show(
                     label = f"{Path(rel_path).name} ({eff_date})"
                 report.kept_episodes.append(label)
 
-        if delete_ef_ids:
+        if delete_ef_items:
             if dry_run:
                 log(
-                    f"[DRY-RUN] Would delete {len(delete_ef_ids)} Sonarr episode file(s) "
+                    f"[DRY-RUN] Would delete {len(delete_ef_items)} Sonarr episode file(s) "
                     f"({format_bytes(delete_ef_bytes)}) for {series.get('title')}"
                 )
-                report.sonarr_files_deleted += len(delete_ef_ids)
+                report.sonarr_files_deleted += len(delete_ef_items)
                 report.sonarr_bytes_freed += delete_ef_bytes
+            elif host_dir is not None and host_dir.is_dir():
+                # Fast & SMB/NFS-safe path: unlink directly on mapped host mount and
+                # reconcile Sonarr's database in one RescanSeries pass.
+                deleted_cnt = 0
+                deleted_sz = 0
+                api_fallback_ids: list[int] = []
+                for ef_id, ef_host_p, sz in delete_ef_items:
+                    if ef_host_p is None:
+                        api_fallback_ids.append(ef_id)
+                        continue
+                    try:
+                        ef_host_p.unlink(missing_ok=True)
+                        deleted_cnt += 1
+                        deleted_sz += sz
+                    except OSError as exc:
+                        log(f"Warning: direct unlink failed for {ef_host_p} ({exc}); queuing API delete")
+                        api_fallback_ids.append(ef_id)
+                for ef_id in api_fallback_ids:
+                    try:
+                        sonarr.delete(f"/episodefile/{ef_id}")
+                        deleted_cnt += 1
+                    except urllib.error.HTTPError as exc2:
+                        if exc2.code not in (404, 409, 500):
+                            log(f"Warning: Sonarr API delete failed for #{ef_id}: {exc2}")
+                report.sonarr_files_deleted += deleted_cnt
+                report.sonarr_bytes_freed += deleted_sz
+                touched_sonarr_sids.append(sid)
+                log(
+                    f"Deleted {deleted_cnt} Sonarr episode file(s) "
+                    f"({format_bytes(deleted_sz)}) for {series.get('title')}"
+                )
             else:
+                delete_ef_ids = [ef_id for ef_id, _, _ in delete_ef_items]
                 for i in range(0, len(delete_ef_ids), 25):
                     chunk = delete_ef_ids[i : i + 25]
                     try:
@@ -580,8 +613,8 @@ def prune_show(
                             try:
                                 sonarr.delete(f"/episodefile/{ef_id}")
                             except urllib.error.HTTPError as exc2:
-                                if exc2.code != 404:
-                                    raise
+                                if exc2.code not in (404, 409, 500):
+                                    log(f"Warning: Sonarr API delete failed for #{ef_id}: {exc2}")
                 report.sonarr_files_deleted += len(delete_ef_ids)
                 report.sonarr_bytes_freed += delete_ef_bytes
                 touched_sonarr_sids.append(sid)
@@ -627,6 +660,8 @@ def prune_show(
                                         touched_sonarr_sids.append(s_id)
                         except FileNotFoundError:
                             pass
+                        except OSError as exc:
+                            log(f"Warning: failed unlinking {full_p}: {exc}")
 
     # 4. Sweep matching Plex TV sections (catches secondary/duplicate DVR locations)
     plex_refresh_targets: set[tuple[str, str]] = set()
@@ -683,6 +718,8 @@ def prune_show(
                                     plex_refresh_targets.add((sec_key, c_show_dir))
                                 except FileNotFoundError:
                                     pass
+                                except OSError as exc:
+                                    log(f"Warning: failed unlinking {h_file}: {exc}")
                         else:
                             # Already deleted via Sonarr in this run; schedule Plex refresh
                             plex_refresh_targets.add((sec_key, c_show_dir))

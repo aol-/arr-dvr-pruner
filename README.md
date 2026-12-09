@@ -1,4 +1,4 @@
-# Arr DVR Pruner (`v1.0.1`)
+# Arr DVR Pruner (`v1.0.2`)
 
 Zero-dependency Python 3 CLI and scheduled retention engine that enforces custom rolling N-day episode retention (such as a 14-day / 2-week window) across **Sonarr** and **Plex DVR**.
 
